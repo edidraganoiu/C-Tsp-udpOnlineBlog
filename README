@@ -1,0 +1,179 @@
+--- Intructiuni de compilare:
+Cerinte: compilator g++ pentru C++11;
+
+*make build: construieste cele 2 executabile: server si subscriber;
+*make clean: sterge cele 2 executabile;
+
+--- Instructiuni de rulare (conform cerintei):
+server: ./server <port>
+client: ./subscriber <id> <ip_server> <port>
+
+
+--- Detalii implementare:
+    Aplicatia client server are 3 fisiere in componenta: server.cpp,
+subscriber.cpp si helpers.h, biblioteca comuna de functii utile pentru ambele 
+fisiere sursa.
+
+
+1. Implementare server (in server.cpp):
+
+a.Structura:
+	Functia main ruleaza o instanta a clasei Server, cu 2 metode de baza:
+initialize si message_loop.
+	
+	*initialize -> initializeaza socketurile udp si tcp(listen), precum si
+		       multimea de socketuri de pe care se face citirea(incluzand
+		       stdin);
+        *message_loop -> multiplexeaza primirea de mesaje pe socketuri, astfel
+	 		 incat la fiecare iteratie se gestioneaza corespunzator
+			 socketurile pe care s-au primit date;
+
+
+b. Gestionarea conectivitatii clientilor TCP:
+	Gestionarea conectivitatii clientilor este realizata cu ajutorul
+hashmapurilor clients_status si clients_sockets, ambele avand drept cheie id-ul
+clientului.
+
+	*clients_status -> retine statusul clientilor care s-au conectat cel
+			   putin o data la server(ONLINE, OFFLINE);
+	*clients_sockets -> retine socketurile corespunzatoare fiecarui client
+			    (-1 daca e deconectat);
+	
+	De asemenea, socket-urile active sunt mentinute in multimea de descriptori
+de fisiere, iar socketurile pentru clientii care se deconecteaza sunt inchise
+imediat dupa confirmarea deconectarii.
+
+Mesaje afisate:
+*un client nou se conecteaza la server: 
+	New client <id> has connected from <ip>:<port>
+*un client deja inregistrat se conecteaza la server:
+	Client <id> has connected from <ip>:<port>
+*un client se deconecteaza:
+	Client <id> disconnected.
+
+	Atunci cand serverul se inchide, se vor afisa si mesajele de deconectare
+pentru clientii inca aflati pe server.
+
+
+c. Gestionarea abonarilor la topicuri:
+	Comenzile primite de la clientii tcp sunt verificate pentru validitate,
+apoi sunt gestionate in functie de tipul lor: subscribe si unsubscribe. 
+Structura si structura de date folosite sunt:
+
+	*SubscriberInfo -> structura care contine id-ul clientului abonat si
+			   flagul SF;
+	*topics_info -> hashmap care contine un vector de structuri de tipul
+			SubscriberInfo pentru fiecare subscriber abonat la topicul
+			respectiv.
+
+	Astfel, un client care se deconecteaza va ramane abonat la topicurile la
+care adera anterior. Serverul se asigura ca un client nu este abonat de mai multe
+ori la acelasi topic.
+
+Observatie: Dupa deschiderea unui socket tcp pentru client, se dezactiveaza
+algoritmul Neagle.
+
+
+d. Gestionarea mesajelor UDP:
+	In momentul in care sunt primite date pe socketul udp, se construieste
+pachetul de mesaj catre clientii tcp, sub forma:
+
+struct topic_message {
+	sockaddr_in udp_client_addr;
+	char topic[TOPIC_SIZE];
+	u_int8_t data_type;
+	char payload[MESSAGE_SIZE];
+};
+
+	Structura anterioara contine toate informatiile necesare clientilor TCP
+care adera la un anumit topic pentru afisarea in propria interfata.
+
+Forward:
+	Cu ajutorul hashmapului de topicuri, se itereaza prin abonati si se trimite
+mesajul. In cazul in care un client este deconectat, insa este abonat cu flagul
+SF activat, pachetul este stocat in queue-ul alocat clientului, queue care
+va fi golit si al carui continut va trimis catre el in momentul reconectarii.
+
+Structura de date folosita:
+	*clients_queues -> hash_map cu id-urile clientilor drept chei si cozile
+			   aferenta de mesaje stocate pe perioada deconectarii.
+
+
+e. Inchidere:
+	In momentul inchiderii serverului cu comanda exit, toti clientii sunt
+deconectati, socketurile sunt inchise, iar executia programului se termina.
+	
+
+
+2. Implementare client (in subscriber.cpp):
+
+a. Structura:
+	Similar cu structura serverului clientul ruleaza metodele initialize
+si message_loop:
+	*initialize -> initializeaza socketul tcp si se conecteaza la server;
+		    -> initializeaza multimea de file descriptori, formata din
+		       socketul tcp si stdin;
+        *message_loop -> multiplexeaza primirea de mesaje pe socketul tcp si de
+			 de la stdin;
+
+Observatie: Dupa deschiderea socketului, se dezactiveaza algoritmul Neagle.
+
+b. Gestionarea conexiunii la server:
+	In momentul in care executabilul subscriber este rulat corect, se va
+conecta automat la server.
+
+Mesaje afisate:
+*daca un client cu acelasi id este deja conectat la server:
+	A client with this ID is already online. Use another one.
+
+
+c. Gestionarea abonarilor:
+Pentru abonarea/dezabonarea la un topic, se primesc de la stdin comenzi de tipul:
+	subscribe <topic> <SF>,
+	unsubscribe <topic>,
+validitatea comenzilor fiind testata inainte de trimiterea catre server.
+
+Mesaje afisate:
+*trimiterea cu succes a mesajului de subscribe: 
+	subscribed <topic>
+*trimiterea cu succes a mesajului de subscribe: 
+	unsubscribed <topic>
+*nu se face match pe niciuna dintre comenzi si comanda nu e exit:
+	Invalid command. Try again.
+
+d. Primirea si afisarea mesajelor de la clientii udp:
+	Mesajele de la clientii udp vin sub forma structurii topic_message
+si sunt parsate si printate (conform cerintei) sub forma:
+	<ip_udp>:<port_udp> - <topic> - <type> - <message>
+	
+Observatie: Mesajele venite prin Store&Forward de la server vor fi primite si
+printate imediat dupa reconectarea clientului la server.
+
+
+d. Inchidere:
+	La primirea comenzii "exit" de la tastatura, clientul inchide socketul
+deschis si isi incheie executia.
+	Totodata, daca se primeste semnalul de intrerupere a conexiunii cu serverul,
+clientul isi incheie, de asemenea, executia, afisand:
+	 Server closed. Stopping client.
+
+
+
+3. Functii ajutatoare (in helpers.h):
+	*DIE -> preluata din scheletul laboratoarelor de pc, face verificarea
+                situatiilor de eroare semnalate de API-ul socket.h, si a
+		celorlalte situatii de eroare care pot aparea;
+	*split_by_space -> parseaza o comanda in cuvintele care o alcatuiesc;
+	*(un)subscribe_match -> verifica validitatea comenzilor;
+	*type_format -> parseaza tipul mesajului intr-un string aferent;
+	*print_payload -> printeaza payload-ul mesajului in functie de format.
+
+
+
+
+
+
+
+
+
+	
